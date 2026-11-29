@@ -15,7 +15,7 @@ class LocalLlm(private val context: Context) : Closeable {
     fun load(modelPath: String) {
         val options = LlmInference.LlmInferenceOptions.builder()
             .setModelPath(modelPath)
-            .setMaxTokens(2048)
+            .setMaxTokens(4096)
             .setMaxTopK(40)
             .setPreferredBackend(LlmInference.Backend.CPU)
             .build()

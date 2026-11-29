@@ -272,19 +272,57 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val pool = ClipPicker.pickFromCandidates(candidates, 6)
                 .sortedByDescending { it.score }
 
-            // Первый агент: критик придумывает проверочные вопросы по кандидатам.
-            _state.update { it.copy(busy = "Критик задаёт вопросы…") }
+            // Первый агент: критик задаёт до 15 конкретных вопросов по содержанию.
+            _state.update { it.copy(busy = "Критик задаёт вопросы по содержанию…") }
             val questions = withContext(Dispatchers.Default) {
-                critic.generate(LlmClipSelector.criticPrompt(pool))
-            }.ifBlank { LlmClipSelector.defaultQuestions }
+                LlmClipSelector.limitQuestions(
+                    critic.generate(LlmClipSelector.criticPrompt(pool)),
+                    pool
+                )
+            }
 
-            // Второй агент: редактор отвечает на вопросы и выбирает номера.
-            _state.update { it.copy(busy = "Редактор отвечает и выбирает…") }
+            // Второй агент: сначала отвечает на вопросы, потом выбирает.
+            _state.update { it.copy(busy = "Редактор отвечает на вопросы…") }
+            val answers = withContext(Dispatchers.Default) {
+                (editorLlm ?: critic).generate(
+                    LlmClipSelector.editorAnswerPrompt(pool, questions)
+                )
+            }
+            _state.update { it.copy(busy = "Редактор выбирает после разговора…") }
             var response = withContext(Dispatchers.Default) {
-                (editorLlm ?: critic).generate(LlmClipSelector.editorPrompt(pool, 5, questions))
+                (editorLlm ?: critic).generate(
+                    LlmClipSelector.editorChoicePrompt(pool, 5, questions, answers)
+                )
             }
 
             var indices = parseLlmChoice(response, pool.size, 5)
+
+            // Критик видит ответы и выбор редактора, проверяет развязку и при
+            // необходимости меняет номера. Это ещё один круг общения двух агентов.
+            if (indices.isNotEmpty() && questions.isNotBlank() && answers.isNotBlank()) {
+                _state.update { it.copy(busy = "Критик проверяет выбор редактора…") }
+                val review = withContext(Dispatchers.Default) {
+                    critic.generate(
+                        LlmClipSelector.criticReviewPrompt(
+                            pool,
+                            5,
+                            questions,
+                            answers,
+                            response
+                        )
+                    )
+                }
+                val reviewIndices = parseLlmChoice(review, pool.size, 5)
+                if (reviewIndices.isNotEmpty()) {
+                    response = review
+                    indices = reviewIndices
+                }
+            }
+
+            if (indices.isNotEmpty() && questions.isNotBlank()) {
+                val questionCount = questions.lineSequence().count { it.isNotBlank() }
+                onNotice("Критик задал $questionCount вопросов по содержанию, редактор ответил и выбрал.")
+            }
 
             // Если редактор не дал номеров, пробуем короткий одношаговый запрос:
             // маленькой модели так проще, а результат всё равно смешается с эвристикой.
@@ -543,7 +581,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val adCount = if (
                     _state.value.adUri != null && _state.value.adDurationMs != null
                 ) {
-                    ClipExporter.adCount(clip.startMs, clip.endMs)
+                    ClipExporter.adCount(
+                        clip.startMs,
+                        clip.endMs,
+                        _state.value.adDurationMs
+                    )
                 } else {
                     0
                 }
@@ -555,7 +597,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         outputTitle = clip.title,
                         exportingClipStart = null,
                         notice = if (adCount > 0) {
-                            "Готово. Реклама вставлена: $adCount."
+                            "Готово. Реклама вставлена полностью: $adCount."
                         } else {
                             it.notice
                         }

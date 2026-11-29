@@ -695,13 +695,10 @@ fun AdCard(
             Spacer(Modifier.height(3.dp))
             Text(
                 if (adSet) {
-                    val seconds = (minOf(
-                        adDurationMs ?: 0L,
-                        ClipExporter.MAX_AD_MS
-                    ) / 1000L).coerceAtLeast(1L)
-                    "$seconds с · звук · в экспорте"
+                    val seconds = ((adDurationMs ?: 0L) / 1000L).coerceAtLeast(1L)
+                    "$seconds с · звук · полностью"
                 } else {
-                    "MP4 со звуком до 10 с · в экспорте"
+                    "MP4 со звуком · без обрезки"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = StudioColors.TextMuted
