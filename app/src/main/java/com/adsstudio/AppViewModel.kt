@@ -232,6 +232,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         onNotice: (String) -> Unit
     ): List<SuggestedClip> {
         val state = _state.value
+        var remoteFailed = false
         if (state.apiEnabled && state.apiKey.isNotBlank()) {
             _state.update {
                 it.copy(busy = "FreeLLMAPI: критик задаёт вопросы…", progress = null)
@@ -242,12 +243,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     candidates = candidates,
                     criticGenerate = { prompt -> remote.generate(prompt) },
                     editorGenerate = { prompt -> remote.generate(prompt) },
-                    onNotice = onNotice
+                    onNotice = onNotice,
+                    requireChoice = true
                 )
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
                 coroutineContext.ensureActive()
+                remoteFailed = true
                 onNotice(
                     "FreeLLMAPI не ответил: ${error.message ?: "ошибка"}. " +
                         "Пробую локальную 0.5B."
@@ -308,7 +311,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         (editorLlm ?: critic).generate(prompt)
                     }
                 },
-                onNotice = onNotice
+                onNotice = { text ->
+                    onNotice(if (remoteFailed) "FreeLLMAPI не ответил. $text" else text)
+                }
             )
         } finally {
             editor?.close()
@@ -325,7 +330,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         candidates: List<SuggestedClip>,
         criticGenerate: suspend (String) -> String,
         editorGenerate: suspend (String) -> String,
-        onNotice: (String) -> Unit
+        onNotice: (String) -> Unit,
+        requireChoice: Boolean = false
     ): List<SuggestedClip> {
         val pool = ClipPicker.pickFromCandidates(candidates, 6)
             .sortedByDescending { it.score }
@@ -391,6 +397,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (indices.isEmpty()) {
+            if (requireChoice) error("Агенты не дали номеров")
             onNotice("Агенты не дали номеров — выбрал по смыслу и звуку.")
             return ClipPicker.pickFromCandidates(candidates, 5)
         }
@@ -580,6 +587,43 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setApiModel(value: String) {
         prefs.edit().putString("api_model", value).apply()
         _state.update { it.copy(apiModel = value) }
+    }
+
+    fun testApi() {
+        val state = _state.value
+        if (!state.apiEnabled) {
+            _state.update { it.copy(notice = "Сначала включи FreeLLMAPI.") }
+            return
+        }
+        if (state.apiKey.isBlank()) {
+            _state.update { it.copy(error = "Вставь ключ FreeLLMAPI.") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update {
+                it.copy(busy = "Проверяю FreeLLMAPI…", progress = null, error = null, notice = null)
+            }
+            val result = runCatching {
+                RemoteLlm(state.apiUrl, state.apiKey, state.apiModel)
+                    .generate("Ответь ровно одним словом: ок")
+            }
+            _state.update {
+                result.fold(
+                    onSuccess = { answer ->
+                        it.copy(
+                            busy = null,
+                            notice = "FreeLLMAPI отвечает: ${answer.take(80)}"
+                        )
+                    },
+                    onFailure = { error ->
+                        it.copy(
+                            busy = null,
+                            error = "FreeLLMAPI: ${error.message ?: "ошибка подключения"}"
+                        )
+                    }
+                )
+            }
+        }
     }
 
     fun dismissNotice() {

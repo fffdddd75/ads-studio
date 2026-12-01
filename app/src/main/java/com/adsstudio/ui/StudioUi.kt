@@ -523,6 +523,7 @@ fun AiCard(
     onApiUrl: (String) -> Unit,
     onApiKey: (String) -> Unit,
     onApiModel: (String) -> Unit,
+    onApiTest: () -> Unit,
     interactive: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -550,7 +551,9 @@ fun AiCard(
                             .clip(CircleShape)
                             .background(
                                 if (enabled) {
-                                    if (apiEnabled && apiKey.isNotBlank() || ready) {
+                                    if (apiEnabled) {
+                                        if (apiKey.isNotBlank()) StudioColors.Green else StudioColors.Violet
+                                    } else if (ready) {
                                         StudioColors.Green
                                     } else {
                                         StudioColors.Violet
@@ -658,6 +661,25 @@ fun AiCard(
                     enabled = interactive
                 )
                 Spacer(Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TextButton(
+                        onClick = onApiTest,
+                        enabled = interactive && apiKey.isNotBlank()
+                    ) {
+                        Text(
+                            "Проверить подключение",
+                            color = if (interactive && apiKey.isNotBlank()) {
+                                StudioColors.Cyan
+                            } else {
+                                StudioColors.TextDim
+                            },
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
                 Text(
                     "Termux: http://127.0.0.1:3001/v1 · модель auto. " +
                         "Ключ хранится только на телефоне.",

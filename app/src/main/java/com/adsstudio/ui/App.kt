@@ -278,6 +278,7 @@ private fun ProjectContent(
                     onApiUrl = vm::setApiUrl,
                     onApiKey = vm::setApiKey,
                     onApiModel = vm::setApiModel,
+                    onApiTest = vm::testApi,
                     interactive = state.busy == null
                 )
             }
