@@ -32,7 +32,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         UiState(
             maxClipMs = prefs.getLong("max_clip_ms", 240_000L),
             llmEnabled = prefs.getBoolean("llm_enabled", true),
-            llmReady = llmModels.isReady()
+            llmReady = llmModels.isReady(),
+            apiEnabled = prefs.getBoolean("api_enabled", false),
+            apiUrl = prefs.getString("api_url", "http://127.0.0.1:3001/v1")
+                ?: "http://127.0.0.1:3001/v1",
+            apiKey = prefs.getString("api_key", "") ?: "",
+            apiModel = prefs.getString("api_model", "auto") ?: "auto"
         )
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -155,7 +160,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (_state.value.llmEnabled && ranked.size >= 3) {
                     try {
                         val aiStarted = SystemClock.elapsedRealtime()
-                        clips = chooseWithFastLlm(app, ranked) { text ->
+                        clips = chooseWithAgents(app, ranked) { text ->
                             notice = text
                         }
                         aiMs = SystemClock.elapsedRealtime() - aiStarted
@@ -221,11 +226,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun chooseWithFastLlm(
+    private suspend fun chooseWithAgents(
         app: Application,
         candidates: List<SuggestedClip>,
         onNotice: (String) -> Unit
     ): List<SuggestedClip> {
+        val state = _state.value
+        if (state.apiEnabled && state.apiKey.isNotBlank()) {
+            _state.update {
+                it.copy(busy = "FreeLLMAPI: критик задаёт вопросы…", progress = null)
+            }
+            val remote = RemoteLlm(state.apiUrl, state.apiKey, state.apiModel)
+            try {
+                return runAgentDialogue(
+                    candidates = candidates,
+                    criticGenerate = { prompt -> remote.generate(prompt) },
+                    editorGenerate = { prompt -> remote.generate(prompt) },
+                    onNotice = onNotice
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                coroutineContext.ensureActive()
+                onNotice(
+                    "FreeLLMAPI не ответил: ${error.message ?: "ошибка"}. " +
+                        "Пробую локальную 0.5B."
+                )
+            }
+        }
+
         _state.update {
             it.copy(
                 busy = if (llmModels.isReady()) {
@@ -269,130 +298,137 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { it.copy(busy = "Памяти мало: агенты работают по очереди…") }
             }
 
-            val pool = ClipPicker.pickFromCandidates(candidates, 6)
-                .sortedByDescending { it.score }
-
-            // Первый агент: критик задаёт до 15 конкретных вопросов по содержанию.
-            _state.update { it.copy(busy = "Критик задаёт вопросы по содержанию…") }
-            val questions = withContext(Dispatchers.Default) {
-                LlmClipSelector.limitQuestions(
-                    critic.generate(LlmClipSelector.criticPrompt(pool)),
-                    pool
-                )
-            }
-
-            // Второй агент: сначала отвечает на вопросы, потом выбирает.
-            _state.update { it.copy(busy = "Редактор отвечает на вопросы…") }
-            val answers = withContext(Dispatchers.Default) {
-                (editorLlm ?: critic).generate(
-                    LlmClipSelector.editorAnswerPrompt(pool, questions)
-                )
-            }
-            _state.update { it.copy(busy = "Редактор выбирает после разговора…") }
-            var response = withContext(Dispatchers.Default) {
-                (editorLlm ?: critic).generate(
-                    LlmClipSelector.editorChoicePrompt(pool, 5, questions, answers)
-                )
-            }
-
-            var indices = parseLlmChoice(response, pool.size, 5)
-
-            // Критик видит ответы и выбор редактора, проверяет развязку и при
-            // необходимости меняет номера. Это ещё один круг общения двух агентов.
-            if (indices.isNotEmpty() && questions.isNotBlank() && answers.isNotBlank()) {
-                _state.update { it.copy(busy = "Критик проверяет выбор редактора…") }
-                val review = withContext(Dispatchers.Default) {
-                    critic.generate(
-                        LlmClipSelector.criticReviewPrompt(
-                            pool,
-                            5,
-                            questions,
-                            answers,
-                            response
-                        )
-                    )
-                }
-                val reviewIndices = parseLlmChoice(review, pool.size, 5)
-                if (reviewIndices.isNotEmpty()) {
-                    response = review
-                    indices = reviewIndices
-                }
-            }
-
-            if (indices.isNotEmpty() && questions.isNotBlank()) {
-                val questionCount = questions.lineSequence().count { it.isNotBlank() }
-                onNotice("Критик задал $questionCount вопросов по содержанию, редактор ответил и выбрал.")
-            }
-
-            // Если редактор не дал номеров, пробуем короткий одношаговый запрос:
-            // маленькой модели так проще, а результат всё равно смешается с эвристикой.
-            if (indices.isEmpty()) {
-                _state.update {
-                    it.copy(busy = "Редактор не ответил — пробую короткий запрос…")
-                }
-                var chosenFallback = withContext(Dispatchers.Default) {
-                    (editorLlm ?: critic).generate(LlmClipSelector.compactPrompt(pool, 5))
-                }
-                var fallbackIndices = parseLlmChoice(chosenFallback, pool.size, 5)
-                if (fallbackIndices.isEmpty()) {
-                    val simple = withContext(Dispatchers.Default) {
-                        (editorLlm ?: critic).generate(LlmClipSelector.prompt(pool, 5))
+            runAgentDialogue(
+                candidates = candidates,
+                criticGenerate = { prompt ->
+                    withContext(Dispatchers.Default) { critic.generate(prompt) }
+                },
+                editorGenerate = { prompt ->
+                    withContext(Dispatchers.Default) {
+                        (editorLlm ?: critic).generate(prompt)
                     }
-                    val simpleIndices = parseLlmChoice(simple, pool.size, 5)
-                    if (simpleIndices.isNotEmpty()) {
-                        chosenFallback = simple
-                        fallbackIndices = simpleIndices
-                    }
-                }
-                if (fallbackIndices.isNotEmpty()) {
-                    response = chosenFallback
-                    indices = fallbackIndices
-                }
-            }
-
-            if (indices.isEmpty()) {
-                onNotice("Агенты не дали номеров — выбрал по смыслу и звуку.")
-                ClipPicker.pickFromCandidates(candidates, 5)
-            } else {
-                val strongKeys = LlmClipSelector.parseStrong(response, pool.size)
-                    .mapNotNull { pool.getOrNull(it - 1) }
-                    .map { it.startMs to it.endMs }
-                    .toSet()
-                val weakKeys = LlmClipSelector.parseWeak(response, pool.size)
-                    .mapNotNull { pool.getOrNull(it - 1) }
-                    .map { it.startMs to it.endMs }
-                    .toSet()
-
-                fun verdictBonus(clip: SuggestedClip): Float {
-                    val key = clip.startMs to clip.endMs
-                    var value = 0f
-                    if (key in strongKeys) value += 10f
-                    if (key in weakKeys) value -= 18f
-                    return value
-                }
-
-                val llmSelected = indices.mapNotNull { pool.getOrNull(it - 1) }
-                val heuristic = ClipPicker.pickFromCandidates(candidates, 5)
-                val combined =
-                    (llmSelected.map { it to (it.score + 12f + verdictBonus(it)) } +
-                        heuristic.map { it to (it.score + verdictBonus(it)) })
-                        .sortedByDescending { it.second }
-                        .map { it.first }
-                        .distinctBy { it.startMs to it.endMs }
-
-                val allowOverlap = (combined.maxOfOrNull { it.endMs - it.startMs } ?: 0L) > 60_000L
-                val selected = mutableListOf<SuggestedClip>()
-                for (clip in combined) {
-                    if (selected.size >= 5) break
-                    if (!allowOverlap && selected.any { it.startMs < clip.endMs && clip.startMs < it.endMs }) continue
-                    selected += clip
-                }
-                ClipPicker.fillSelection(selected, candidates, 5)
-            }
+                },
+                onNotice = onNotice
+            )
         } finally {
             editor?.close()
             critic.close()
         }
+    }
+
+    /**
+     * Один и тот же диалог двух агентов работает и через локальную 0.5B,
+     * и через FreeLLMAPI: критик задаёт вопросы, редактор отвечает и выбирает,
+     * затем критик проверяет выбор.
+     */
+    private suspend fun runAgentDialogue(
+        candidates: List<SuggestedClip>,
+        criticGenerate: suspend (String) -> String,
+        editorGenerate: suspend (String) -> String,
+        onNotice: (String) -> Unit
+    ): List<SuggestedClip> {
+        val pool = ClipPicker.pickFromCandidates(candidates, 6)
+            .sortedByDescending { it.score }
+
+        _state.update { it.copy(busy = "Критик задаёт вопросы по содержанию…") }
+        val questions = LlmClipSelector.limitQuestions(
+            criticGenerate(LlmClipSelector.criticPrompt(pool)),
+            pool
+        )
+
+        _state.update { it.copy(busy = "Редактор отвечает на вопросы…") }
+        val answers = editorGenerate(
+            LlmClipSelector.editorAnswerPrompt(pool, questions)
+        )
+
+        _state.update { it.copy(busy = "Редактор выбирает после разговора…") }
+        var response = editorGenerate(
+            LlmClipSelector.editorChoicePrompt(pool, 5, questions, answers)
+        )
+        var indices = parseLlmChoice(response, pool.size, 5)
+
+        if (indices.isNotEmpty() && questions.isNotBlank() && answers.isNotBlank()) {
+            _state.update { it.copy(busy = "Критик проверяет выбор редактора…") }
+            val review = criticGenerate(
+                LlmClipSelector.criticReviewPrompt(
+                    pool,
+                    5,
+                    questions,
+                    answers,
+                    response
+                )
+            )
+            val reviewIndices = parseLlmChoice(review, pool.size, 5)
+            if (reviewIndices.isNotEmpty()) {
+                response = review
+                indices = reviewIndices
+            }
+        }
+
+        if (indices.isNotEmpty() && questions.isNotBlank()) {
+            val questionCount = questions.lineSequence().count { it.isNotBlank() }
+            onNotice("Критик задал $questionCount вопросов по содержанию, редактор ответил и выбрал.")
+        }
+
+        if (indices.isEmpty()) {
+            _state.update {
+                it.copy(busy = "Редактор не ответил — пробую короткий запрос…")
+            }
+            var chosenFallback = editorGenerate(LlmClipSelector.compactPrompt(pool, 5))
+            var fallbackIndices = parseLlmChoice(chosenFallback, pool.size, 5)
+            if (fallbackIndices.isEmpty()) {
+                val simple = editorGenerate(LlmClipSelector.prompt(pool, 5))
+                val simpleIndices = parseLlmChoice(simple, pool.size, 5)
+                if (simpleIndices.isNotEmpty()) {
+                    chosenFallback = simple
+                    fallbackIndices = simpleIndices
+                }
+            }
+            if (fallbackIndices.isNotEmpty()) {
+                response = chosenFallback
+                indices = fallbackIndices
+            }
+        }
+
+        if (indices.isEmpty()) {
+            onNotice("Агенты не дали номеров — выбрал по смыслу и звуку.")
+            return ClipPicker.pickFromCandidates(candidates, 5)
+        }
+
+        val strongKeys = LlmClipSelector.parseStrong(response, pool.size)
+            .mapNotNull { pool.getOrNull(it - 1) }
+            .map { it.startMs to it.endMs }
+            .toSet()
+        val weakKeys = LlmClipSelector.parseWeak(response, pool.size)
+            .mapNotNull { pool.getOrNull(it - 1) }
+            .map { it.startMs to it.endMs }
+            .toSet()
+
+        fun verdictBonus(clip: SuggestedClip): Float {
+            val key = clip.startMs to clip.endMs
+            var value = 0f
+            if (key in strongKeys) value += 10f
+            if (key in weakKeys) value -= 18f
+            return value
+        }
+
+        val llmSelected = indices.mapNotNull { pool.getOrNull(it - 1) }
+        val heuristic = ClipPicker.pickFromCandidates(candidates, 5)
+        val combined =
+            (llmSelected.map { it to (it.score + 12f + verdictBonus(it)) } +
+                heuristic.map { it to (it.score + verdictBonus(it)) })
+                .sortedByDescending { it.second }
+                .map { it.first }
+                .distinctBy { it.startMs to it.endMs }
+
+        val allowOverlap = (combined.maxOfOrNull { it.endMs - it.startMs } ?: 0L) > 60_000L
+        val selected = mutableListOf<SuggestedClip>()
+        for (clip in combined) {
+            if (selected.size >= 5) break
+            if (!allowOverlap && selected.any { it.startMs < clip.endMs && clip.startMs < it.endMs }) continue
+            selected += clip
+        }
+        return ClipPicker.fillSelection(selected, candidates, 5)
     }
 
     private fun parseLlmChoice(
@@ -515,6 +551,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setLlmEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("llm_enabled", enabled).apply()
         _state.update { it.copy(llmEnabled = enabled) }
+    }
+
+    fun setApiEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("api_enabled", enabled).apply()
+        _state.update {
+            it.copy(
+                apiEnabled = enabled,
+                notice = if (enabled && it.apiKey.isBlank()) {
+                    "Вставь ключ FreeLLMAPI — без него будет локальная 0.5B."
+                } else {
+                    it.notice
+                }
+            )
+        }
+    }
+
+    fun setApiUrl(value: String) {
+        prefs.edit().putString("api_url", value).apply()
+        _state.update { it.copy(apiUrl = value) }
+    }
+
+    fun setApiKey(value: String) {
+        prefs.edit().putString("api_key", value).apply()
+        _state.update { it.copy(apiKey = value) }
+    }
+
+    fun setApiModel(value: String) {
+        prefs.edit().putString("api_model", value).apply()
+        _state.update { it.copy(apiModel = value) }
     }
 
     fun dismissNotice() {

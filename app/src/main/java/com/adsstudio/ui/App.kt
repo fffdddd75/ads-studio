@@ -139,6 +139,7 @@ fun AdsStudioApp(vm: AppViewModel = viewModel()) {
                 if (videoUri == null) {
                     OnboardingContent(
                         llmEnabled = state.llmEnabled,
+                        apiEnabled = state.apiEnabled,
                         onPickVideo = pickVideo
                     )
                 } else {
@@ -172,13 +173,14 @@ private fun Header() {
 @Composable
 private fun OnboardingContent(
     llmEnabled: Boolean,
+    apiEnabled: Boolean,
     onPickVideo: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
         Reveal(1) { Hero() }
         Reveal(2) { StepStrip() }
         Reveal(3) { ProjectPickerCard(onClick = onPickVideo) }
-        Reveal(4) { ModelsHint(llmEnabled) }
+        Reveal(4) { ModelsHint(llmEnabled, apiEnabled) }
     }
 }
 
@@ -198,7 +200,7 @@ private fun Hero() {
         )
         Text(
             "Нейросеть находит сильные моменты, режет и вставляет видео-рекламу " +
-                "в середине каждой минуты. Всё на телефоне, без облака.",
+                "в середине каждой минуты. Локально на телефоне или через твой FreeLLMAPI.",
             style = MaterialTheme.typography.bodyMedium,
             color = StudioColors.TextMuted
         )
@@ -206,7 +208,7 @@ private fun Hero() {
 }
 
 @Composable
-private fun ModelsHint(llmEnabled: Boolean) {
+private fun ModelsHint(llmEnabled: Boolean, apiEnabled: Boolean) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Center,
@@ -221,6 +223,7 @@ private fun ModelsHint(llmEnabled: Boolean) {
         Spacer(Modifier.width(6.dp))
         Text(
             text = when {
+                llmEnabled && apiEnabled -> "FreeLLMAPI + локальный fallback. Vosk 45 МБ, Qwen 520 МБ — если сервер недоступен."
                 llmEnabled -> "Первый раз: Vosk 45 МБ + Qwen 520 МБ. Два агента — офлайн."
                 else -> "Первый раз: Vosk 45 МБ. Дальше — офлайн."
             },
@@ -266,7 +269,15 @@ private fun ProjectContent(
                 AiCard(
                     enabled = state.llmEnabled,
                     ready = state.llmReady,
+                    apiEnabled = state.apiEnabled,
+                    apiUrl = state.apiUrl,
+                    apiKey = state.apiKey,
+                    apiModel = state.apiModel,
                     onToggle = vm::setLlmEnabled,
+                    onApiToggle = vm::setApiEnabled,
+                    onApiUrl = vm::setApiUrl,
+                    onApiKey = vm::setApiKey,
+                    onApiModel = vm::setApiModel,
                     interactive = state.busy == null
                 )
             }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -84,6 +85,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -510,7 +514,15 @@ fun NeuralGlyph(modifier: Modifier = Modifier) {
 fun AiCard(
     enabled: Boolean,
     ready: Boolean,
+    apiEnabled: Boolean,
+    apiUrl: String,
+    apiKey: String,
+    apiModel: String,
     onToggle: (Boolean) -> Unit,
+    onApiToggle: (Boolean) -> Unit,
+    onApiUrl: (String) -> Unit,
+    onApiKey: (String) -> Unit,
+    onApiModel: (String) -> Unit,
     interactive: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -538,7 +550,11 @@ fun AiCard(
                             .clip(CircleShape)
                             .background(
                                 if (enabled) {
-                                    if (ready) StudioColors.Green else StudioColors.Violet
+                                    if (apiEnabled && apiKey.isNotBlank() || ready) {
+                                        StudioColors.Green
+                                    } else {
+                                        StudioColors.Violet
+                                    }
                                 } else {
                                     StudioColors.TextDim
                                 }
@@ -548,19 +564,21 @@ fun AiCard(
                 Spacer(Modifier.height(3.dp))
                 Text(
                     when {
-                        enabled && ready -> "2 × Qwen 2.5 · 0.5B · готовы"
-                        enabled -> "2 × Qwen 2.5 · 0.5B · ~1 ГБ в памяти"
-                        else -> "Выключена · нарезка по эвристике"
+                        !enabled -> "Выключена · нарезка по эвристике"
+                        apiEnabled && apiKey.isBlank() -> "FreeLLMAPI · нужен ключ"
+                        apiEnabled -> "FreeLLMAPI · ${apiModel.ifBlank { "auto" }}"
+                        ready -> "2 × Qwen 2.5 · 0.5B · готовы"
+                        else -> "2 × Qwen 2.5 · 0.5B · ~1 ГБ в памяти"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = StudioColors.TextMuted
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    if (enabled) {
-                        "Критик задаёт вопросы, редактор отвечает и выбирает. Смысл, звук, движение."
-                    } else {
-                        "Включи, чтобы два агента проверили моменты по смыслу и звуку."
+                    when {
+                        !enabled -> "Включи, чтобы два агента проверили моменты по смыслу и звуку."
+                        apiEnabled -> "Два агента через FreeLLMAPI. Если сервер недоступен — локальная 0.5B."
+                        else -> "Критик задаёт вопросы, редактор отвечает и выбирает. Смысл, звук, движение."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = StudioColors.TextDim
@@ -587,8 +605,109 @@ fun AiCard(
                 AgentTag("Критик", "вопросы")
                 AgentTag("Редактор", "выбор")
             }
+
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "FreeLLMAPI",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = StudioColors.Text
+                    )
+                    Text(
+                        "OpenAI-совместимый сервер вместо локальной 0.5B",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StudioColors.TextDim
+                    )
+                }
+                Switch(
+                    checked = apiEnabled,
+                    onCheckedChange = onApiToggle,
+                    enabled = interactive,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = StudioColors.Ink,
+                        checkedTrackColor = StudioColors.Violet,
+                        uncheckedThumbColor = StudioColors.TextMuted,
+                        uncheckedTrackColor = StudioColors.SurfaceHigh,
+                        uncheckedBorderColor = StudioColors.Border
+                    )
+                )
+            }
+
+            if (apiEnabled) {
+                Spacer(Modifier.height(10.dp))
+                ApiField(
+                    label = "URL",
+                    value = apiUrl,
+                    onValueChange = onApiUrl,
+                    enabled = interactive
+                )
+                Spacer(Modifier.height(8.dp))
+                ApiField(
+                    label = "Ключ FreeLLMAPI",
+                    value = apiKey,
+                    onValueChange = onApiKey,
+                    enabled = interactive,
+                    password = true
+                )
+                Spacer(Modifier.height(8.dp))
+                ApiField(
+                    label = "Модель",
+                    value = apiModel,
+                    onValueChange = onApiModel,
+                    enabled = interactive
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Termux: http://127.0.0.1:3001/v1 · модель auto. " +
+                        "Ключ хранится только на телефоне.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioColors.TextDim
+                )
+            }
         }
     }
+}
+
+@Composable
+private fun ApiField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    enabled: Boolean,
+    password: Boolean = false
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = Modifier.fillMaxWidth(),
+        enabled = enabled,
+        singleLine = true,
+        label = {
+            Text(
+                label,
+                style = MaterialTheme.typography.bodySmall
+            )
+        },
+        textStyle = MaterialTheme.typography.bodySmall,
+        visualTransformation = if (password) {
+            PasswordVisualTransformation()
+        } else {
+            VisualTransformation.None
+        },
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (password) KeyboardType.Password else KeyboardType.Text
+        ),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = StudioColors.Cyan,
+            unfocusedBorderColor = StudioColors.Border,
+            focusedLabelColor = StudioColors.Cyan,
+            unfocusedLabelColor = StudioColors.TextMuted,
+            focusedTextColor = StudioColors.Text,
+            unfocusedTextColor = StudioColors.Text,
+            cursorColor = StudioColors.Cyan
+        )
+    )
 }
 
 @Composable
