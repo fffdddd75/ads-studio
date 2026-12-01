@@ -9,6 +9,7 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.SystemClock
+import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -619,24 +620,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 RemoteLlm(state.apiUrl, state.apiKey, state.apiModel)
                     .generate("Ответь ровно одним словом: ок")
             }
+            val status = result.fold(
+                onSuccess = { "Работает: ${it.take(80)}" },
+                onFailure = { "Ошибка: ${it.message ?: "нет связи"}" }
+            )
             _state.update {
-                result.fold(
-                    onSuccess = { answer ->
-                        it.copy(
-                            apiTesting = false,
-                            apiStatus = "Работает: ${answer.take(80)}",
-                            apiStatusError = false
-                        )
-                    },
-                    onFailure = { error ->
-                        it.copy(
-                            apiTesting = false,
-                            apiStatus = "Ошибка: ${error.message ?: "нет связи"}",
-                            apiStatusError = true
-                        )
-                    }
+                it.copy(
+                    apiTesting = false,
+                    apiStatus = status,
+                    apiStatusError = result.isFailure
                 )
             }
+            Toast.makeText(getApplication<Application>(), status, Toast.LENGTH_LONG).show()
         }
     }
 
