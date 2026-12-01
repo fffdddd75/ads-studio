@@ -524,6 +524,9 @@ fun AiCard(
     onApiKey: (String) -> Unit,
     onApiModel: (String) -> Unit,
     onApiTest: () -> Unit,
+    apiTesting: Boolean,
+    apiStatus: String?,
+    apiStatusError: Boolean,
     interactive: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -667,16 +670,38 @@ fun AiCard(
                 ) {
                     TextButton(
                         onClick = onApiTest,
-                        enabled = interactive && apiKey.isNotBlank()
+                        enabled = interactive && !apiTesting
                     ) {
                         Text(
-                            "Проверить подключение",
-                            color = if (interactive && apiKey.isNotBlank()) {
+                            if (apiTesting) "Проверяю…" else "Проверить подключение",
+                            color = if (interactive && !apiTesting) {
                                 StudioColors.Cyan
                             } else {
                                 StudioColors.TextDim
                             },
                             style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
+                if (apiStatus != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            Modifier
+                                .padding(top = 5.dp)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (apiStatusError) StudioColors.Red else StudioColors.Green
+                                )
+                        )
+                        Text(
+                            apiStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (apiStatusError) StudioColors.Red else StudioColors.Green
                         )
                     }
                 }

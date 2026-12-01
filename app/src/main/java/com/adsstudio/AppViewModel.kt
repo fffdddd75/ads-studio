@@ -565,6 +565,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(
                 apiEnabled = enabled,
+                apiStatus = null,
+                apiStatusError = false,
                 notice = if (enabled && it.apiKey.isBlank()) {
                     "Вставь ключ FreeLLMAPI — без него будет локальная 0.5B."
                 } else {
@@ -576,32 +578,42 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setApiUrl(value: String) {
         prefs.edit().putString("api_url", value).apply()
-        _state.update { it.copy(apiUrl = value) }
+        _state.update { it.copy(apiUrl = value, apiStatus = null, apiStatusError = false) }
     }
 
     fun setApiKey(value: String) {
         prefs.edit().putString("api_key", value).apply()
-        _state.update { it.copy(apiKey = value) }
+        _state.update { it.copy(apiKey = value, apiStatus = null, apiStatusError = false) }
     }
 
     fun setApiModel(value: String) {
         prefs.edit().putString("api_model", value).apply()
-        _state.update { it.copy(apiModel = value) }
+        _state.update { it.copy(apiModel = value, apiStatus = null, apiStatusError = false) }
     }
 
     fun testApi() {
         val state = _state.value
         if (!state.apiEnabled) {
-            _state.update { it.copy(notice = "Сначала включи FreeLLMAPI.") }
+            _state.update {
+                it.copy(apiStatus = "Сначала включи FreeLLMAPI.", apiStatusError = true)
+            }
             return
         }
         if (state.apiKey.isBlank()) {
-            _state.update { it.copy(error = "Вставь ключ FreeLLMAPI.") }
+            _state.update {
+                it.copy(apiStatus = "Вставь ключ FreeLLMAPI.", apiStatusError = true)
+            }
             return
         }
+        if (state.apiTesting) return
+
         viewModelScope.launch {
             _state.update {
-                it.copy(busy = "Проверяю FreeLLMAPI…", progress = null, error = null, notice = null)
+                it.copy(
+                    apiTesting = true,
+                    apiStatus = "Проверяю подключение…",
+                    apiStatusError = false
+                )
             }
             val result = runCatching {
                 RemoteLlm(state.apiUrl, state.apiKey, state.apiModel)
@@ -611,14 +623,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 result.fold(
                     onSuccess = { answer ->
                         it.copy(
-                            busy = null,
-                            notice = "FreeLLMAPI отвечает: ${answer.take(80)}"
+                            apiTesting = false,
+                            apiStatus = "Работает: ${answer.take(80)}",
+                            apiStatusError = false
                         )
                     },
                     onFailure = { error ->
                         it.copy(
-                            busy = null,
-                            error = "FreeLLMAPI: ${error.message ?: "ошибка подключения"}"
+                            apiTesting = false,
+                            apiStatus = "Ошибка: ${error.message ?: "нет связи"}",
+                            apiStatusError = true
                         )
                     }
                 )

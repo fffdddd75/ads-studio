@@ -279,6 +279,9 @@ private fun ProjectContent(
                     onApiKey = vm::setApiKey,
                     onApiModel = vm::setApiModel,
                     onApiTest = vm::testApi,
+                    apiTesting = state.apiTesting,
+                    apiStatus = state.apiStatus,
+                    apiStatusError = state.apiStatusError,
                     interactive = state.busy == null
                 )
             }
